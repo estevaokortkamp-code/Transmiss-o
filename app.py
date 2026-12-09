@@ -2,496 +2,308 @@ import streamlit as st
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from octave_bridge import executar_octave, executar_simulacao_fallback
 
-# -----------------------------------------------------------------------------
-# Configuração da Página
-# -----------------------------------------------------------------------------
+# =============================================================================
+# ETAPA 0: CONFIGURAÇÃO DA INTERFACE WEB (STREAMLIT)
+# =============================================================================
 st.set_page_config(
-    page_title="Simulador de Parâmetros de Linhas de Transmissão",
+    page_title="Simulador Didático de Linhas de Transmissão",
     page_icon="⚡",
     layout="wide",
-    initial_sidebar_state="expanded",
 )
 
-# Estilo CSS fino para cartões e cabeçalhos
+st.title("⚡ Cálculo Matricial de Parâmetros de Linhas de Transmissão")
 st.markdown(
-    """
-    <style>
-    .block-container { padding-top: 1.5rem; padding-bottom: 2rem; }
-    div[data-testid="stMetric"] {
-        background-color: rgba(28, 131, 225, 0.08);
-        border: 1px solid rgba(28, 131, 225, 0.25);
-        padding: 12px 16px;
-        border-radius: 8px;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
+    "Desenvolvido para o Seminário de Transmissão — **Método das Imagens**, **Carson**, **Redução de Kron**, **Transposição** e **Componentes de Sequência**."
 )
 
-# -----------------------------------------------------------------------------
-# Presets de Torres Reais (Exemplos do Paul M. Anderson)
-# -----------------------------------------------------------------------------
-PRESETS = {
-    "Anderson Ex. 4.9 — Linha 40 mi c/ 1 Cabo Para-raios (Kron)": {
-        "freq": 60.0,
-        "rho": 100.0,
-        "comp": round(40 * 1.60934, 4),
-        "pr": True,
-        "transp": False,
-        "carson": True,
-        "fases": pd.DataFrame(
-            {
-                "Fase": ["A", "B", "C"],
-                "X (m)": [-3.048, 0.0, 3.048],
-                "Y (m)": [12.192, 12.192, 12.192],
-                "Raio (m)": [0.0065, 0.0065, 0.0065],
-                "RMG (m)": [0.005084, 0.005084, 0.005084],
-                "R_ca (Ω/km)": [0.172742, 0.172742, 0.172742],
-            }
-        ),
-        "pararaios": pd.DataFrame(
-            {
+# =============================================================================
+# ETAPA 1: FUNÇÕES DO MOTOR MATEMÁTICO (PASSO A PASSO DA TEORIA)
+# =============================================================================
+
+def montar_matrizes_primitivas(cabos: pd.DataFrame, f: float, rho: float, usar_carson: bool):
+    """
+    PASSO 1: Monta as matrizes primitivas (n x n), incluindo fases + para-raios.
+    - Impedância Série Z_prim (Ohm/km): Método de Carson ou Imagens.
+    - Potencial de Maxwell P_prim (km/F): Método das Imagens Eletrostáticas.
+    """
+    n = len(cabos)
+    w = 2 * np.pi * f
+    mu0 = 4e-7 * np.pi          # Permeabilidade magnética do vácuo (H/m)
+    eps0 = 8.854e-12            # Permissividade elétrica do vácuo (F/m)
+
+    # Constantes de retorno pelo solo (Equações de Carson / Anderson)
+    De = 659.0 * np.sqrt(rho / f)   # Profundidade equivalente de retorno (m)
+    rd = 9.869e-7 * f               # Resistência de retorno pelo solo (Ohm/m)
+
+    x = cabos["X (m)"].to_numpy(dtype=float)
+    y = cabos["Y (m)"].to_numpy(dtype=float)
+    raio = cabos["Raio (m)"].to_numpy(dtype=float)
+    rmg = cabos["RMG (m)"].to_numpy(dtype=float)
+    r_ca_m = cabos["R_ca (Ω/km)"].to_numpy(dtype=float) / 1000.0  # Ohm/m
+
+    Z_prim = np.zeros((n, n), dtype=complex)
+    P_prim = np.zeros((n, n), dtype=float)
+
+    for i in range(n):
+        for j in range(n):
+            if i == j:
+                # --- ELEMENTOS PRÓPRIOS (Diagonal) ---
+                # 1) Impedância própria (Carson vs. Solo Ideal)
+                if usar_carson:
+                    R_ii = r_ca_m[i] + rd
+                    X_ii = (w * mu0 / (2 * np.pi)) * np.log(De / rmg[i])
+                else:
+                    R_ii = r_ca_m[i]
+                    X_ii = (w * mu0 / (2 * np.pi)) * np.log((2 * y[i]) / rmg[i])
+                Z_prim[i, i] = (R_ii + 1j * X_ii) * 1000.0  # Converte para Ohm/km
+
+                # 2) Coeficiente de potencial próprio de Maxwell (distância até imagem = 2*y)
+                P_prim[i, i] = ((1 / (2 * np.pi * eps0)) * np.log((2 * y[i]) / raio[i])) / 1000.0
+            else:
+                # --- ELEMENTOS MÚTUOS (Fora da diagonal) ---
+                d_ij = np.hypot(x[i] - x[j], y[i] - y[j])       # Distância real entre cabos
+                D_ij_img = np.hypot(x[i] - x[j], y[i] + y[j])   # Distância até o cabo-imagem
+
+                # 1) Impedância mútua
+                if usar_carson:
+                    R_ij = rd
+                    X_ij = (w * mu0 / (2 * np.pi)) * np.log(De / d_ij)
+                else:
+                    R_ij = 0.0
+                    X_ij = (w * mu0 / (2 * np.pi)) * np.log(D_ij_img / d_ij)
+                Z_prim[i, j] = (R_ij + 1j * X_ij) * 1000.0  # Ohm/km
+
+                # 2) Coeficiente de potencial mútuo de Maxwell
+                P_prim[i, j] = ((1 / (2 * np.pi * eps0)) * np.log(D_ij_img / d_ij)) / 1000.0
+
+    return Z_prim, P_prim
+
+
+def aplicar_reducao_kron(M_prim: np.ndarray, n_fases: int = 3) -> np.ndarray:
+    """
+    PASSO 2: Redução de Kron.
+    Particiona a matriz [M_aa, M_ag; M_ga, M_gg] e elimina os cabos para-raios
+    impondo V_pr = 0 (aterrados nas torres): M_abc = M_aa - M_ag * inv(M_gg) * M_ga.
+    """
+    if M_prim.shape[0] <= n_fases:
+        return M_prim
+
+    M_aa = M_prim[:n_fases, :n_fases]
+    M_ag = M_prim[:n_fases, n_fases:]
+    M_ga = M_prim[n_fases:, :n_fases]
+    M_gg = M_prim[n_fases:, n_fases:]
+
+    return M_aa - M_ag @ np.linalg.inv(M_gg) @ M_ga
+
+
+def aplicar_transposicao(M_abc: np.ndarray) -> np.ndarray:
+    """
+    PASSO 3: Transposição Ideal.
+    Permuta ciclicamente as posições das 3 fases ao longo de 3 trechos iguais
+    da linha e calcula a média matricial: M_transp = (M1 + M2 + M3) / 3.
+    """
+    M1 = M_abc
+    M2 = np.array([
+        [M_abc[1, 1], M_abc[1, 2], M_abc[1, 0]],
+        [M_abc[2, 1], M_abc[2, 2], M_abc[2, 0]],
+        [M_abc[0, 1], M_abc[0, 2], M_abc[0, 0]],
+    ])
+    M3 = np.array([
+        [M_abc[2, 2], M_abc[2, 0], M_abc[2, 1]],
+        [M_abc[0, 2], M_abc[0, 0], M_abc[0, 1]],
+        [M_abc[1, 2], M_abc[1, 0], M_abc[1, 1]],
+    ])
+    return (M1 + M2 + M3) / 3.0
+
+
+def transformar_fortescue(M_abc: np.ndarray) -> np.ndarray:
+    """
+    PASSO 4: Componentes Simétricas (Transformação de Fortescue).
+    Converte grandezas de fase (a, b, c) para sequência (0, 1, 2):
+    M_012 = inv(T) * M_abc * T, com operador a = 1∠120°.
+    """
+    a = np.exp(1j * 2 * np.pi / 3)
+    T = np.array([
+        [1, 1, 1],
+        [1, a**2, a],
+        [1, a, a**2],
+    ], dtype=complex)
+    return np.linalg.inv(T) @ M_abc @ T
+
+
+# =============================================================================
+# ETAPA 2: FORMATAÇÃO VISUAL (LATEX E GRÁFICO DA TORRE)
+# =============================================================================
+
+def para_latex(mat: np.ndarray, escala: float = 1.0, complexo: bool = True) -> str:
+    """Formata matriz NumPy em código LaTeX bmatrix para exibição limpa."""
+    M = mat * escala
+    linhas = []
+    for linha in M:
+        cols = []
+        for val in linha:
+            if not complexo:
+                cols.append(f"{np.real(val):.4f}")
+            else:
+                re, im = np.real(val), np.imag(val)
+                sinal = "+" if im >= 0 else "-"
+                cols.append(f"{re:.4f} {sinal} j{abs(im):.4f}")
+        linhas.append(" & ".join(cols))
+    return r"\begin{bmatrix} " + r" \\ ".join(linhas) + r" \end{bmatrix}"
+
+
+def desenhar_torre(df_fases: pd.DataFrame, df_pr: pd.DataFrame, usar_pr: bool, ver_imagens: bool):
+    """Desenha a seção transversal da torre e os condutores-imagem no solo."""
+    fig = go.Figure()
+    x_lim = max(df_fases["X (m)"].abs().max(), 8.0) * 1.5
+    y_max = max(df_fases["Y (m)"].max(), df_pr["Y (m)"].max() if (usar_pr and len(df_pr) > 0) else 0)
+
+    # Plano do solo (y = 0)
+    fig.add_hline(y=0, line_width=2.5, line_color="#6E472B", annotation_text="Solo (y = 0 m)")
+
+    # Fases reais
+    fig.add_trace(go.Scatter(
+        x=df_fases["X (m)"], y=df_fases["Y (m)"],
+        mode="markers+text", text=df_fases["Fase"], textposition="top center",
+        marker=dict(size=14, color="#1C83E1"), name="Fases (a, b, c)"
+    ))
+
+    # Para-raios reais
+    if usar_pr and len(df_pr) > 0:
+        fig.add_trace(go.Scatter(
+            x=df_pr["X (m)"], y=df_pr["Y (m)"],
+            mode="markers+text", text=df_pr["ID"], textposition="top center",
+            marker=dict(size=12, symbol="triangle-up", color="#E63946"), name="Para-raios"
+        ))
+
+    # Condutores-imagem (espelhados em y -> -y)
+    if ver_imagens:
+        fig.add_trace(go.Scatter(
+            x=df_fases["X (m)"], y=-df_fases["Y (m)"],
+            mode="markers+text", text=[f"{f}'" for f in df_fases["Fase"]], textposition="bottom center",
+            marker=dict(size=12, color="rgba(28, 131, 225, 0.3)", line=dict(width=2, color="#1C83E1")),
+            name="Imagens (-y)"
+        ))
+
+    fig.update_layout(
+        height=360,
+        margin=dict(l=10, r=10, t=30, b=10),
+        xaxis=dict(title="X (m)", range=[-x_lim, x_lim]),
+        yaxis=dict(title="Altura Y (m)", range=[-y_max * 1.2 if ver_imagens else -2, y_max * 1.25]),
+    )
+    return fig
+
+
+# =============================================================================
+# ETAPA 3: ENTRADA DE DADOS (BARRA LATERAL E TABELAS)
+# =============================================================================
+with st.sidebar:
+    st.header("⚙️ Configurações")
+    freq = st.number_input("Frequência f (Hz)", value=60.0, step=1.0)
+    rho = st.number_input("Resistividade do Solo ρ (Ω·m)", value=100.0, step=10.0)
+    comp_km = st.number_input("Comprimento da Linha (km)", value=64.3736, step=5.0)
+
+    st.divider()
+    usar_pr = st.checkbox("Incluir Cabo Para-raios (Kron)", value=True)
+    transposta = st.checkbox("Linha Transposta", value=True)
+    usar_carson = st.checkbox("Correção de Carson (Solo)", value=True)
+    ver_imagens = st.checkbox("Mostrar Imagens no Gráfico", value=True)
+
+col1, col2 = st.columns([1.1, 1.1])
+
+with col1:
+    st.subheader("1️⃣ Dados Geométricos e Elétricos")
+    df_fases = st.data_editor(
+        pd.DataFrame({
+            "Fase": ["A", "B", "C"],
+            "X (m)": [-3.048, 0.0, 3.048],
+            "Y (m)": [12.192, 12.192, 12.192],
+            "Raio (m)": [0.0065, 0.0065, 0.0065],
+            "RMG (m)": [0.005084, 0.005084, 0.005084],
+            "R_ca (Ω/km)": [0.172742, 0.172742, 0.172742],
+        }),
+        hide_index=True, use_container_width=True
+    )
+
+    if usar_pr:
+        df_pr = st.data_editor(
+            pd.DataFrame({
                 "ID": ["PR1"],
                 "X (m)": [0.0],
                 "Y (m)": [16.764],
                 "Raio (m)": [0.0004],
                 "RMG (m)": [0.000305],
                 "R_ca (Ω/km)": [2.485491],
-            }
-        ),
-    },
-    "Anderson Ex. 4.1 — Linha 40 mi Não-Transposta sem Para-raios": {
-        "freq": 60.0,
-        "rho": 100.0,
-        "comp": round(40 * 1.60934, 4),
-        "pr": False,
-        "transp": False,
-        "carson": True,
-        "fases": pd.DataFrame(
-            {
-                "Fase": ["A", "B", "C"],
-                "X (m)": [-3.048, 0.0, 3.048],
-                "Y (m)": [12.192, 12.192, 12.192],
-                "Raio (m)": [0.0065, 0.0065, 0.0065],
-                "RMG (m)": [0.005084, 0.005084, 0.005084],
-                "R_ca (Ω/km)": [0.172742, 0.172742, 0.172742],
-            }
-        ),
-        "pararaios": pd.DataFrame(
-            columns=["ID", "X (m)", "Y (m)", "Raio (m)", "RMG (m)", "R_ca (Ω/km)"]
-        ),
-    },
-    "Anderson Ex. 4.2 — Linha 39.9 mi Idealmente Transposta": {
-        "freq": 60.0,
-        "rho": 100.0,
-        "comp": round(39.9 * 1.60934, 4),
-        "pr": False,
-        "transp": True,
-        "carson": True,
-        "fases": pd.DataFrame(
-            {
-                "Fase": ["A", "B", "C"],
-                "X (m)": [-3.048, 0.0, 3.048],
-                "Y (m)": [12.192, 12.192, 12.192],
-                "Raio (m)": [0.0065, 0.0065, 0.0065],
-                "RMG (m)": [0.005084, 0.005084, 0.005084],
-                "R_ca (Ω/km)": [0.172742, 0.172742, 0.172742],
-            }
-        ),
-        "pararaios": pd.DataFrame(
-            columns=["ID", "X (m)", "Y (m)", "Raio (m)", "RMG (m)", "R_ca (Ω/km)"]
-        ),
-    },
-    "Anderson Ex. 5.2 — Capacitância pelo Método das Imagens": {
-        "freq": 60.0,
-        "rho": 100.0,
-        "comp": 1.60934,
-        "pr": False,
-        "transp": False,
-        "carson": False,
-        "fases": pd.DataFrame(
-            {
-                "Fase": ["A", "B", "C"],
-                "X (m)": [-4.2672, 0.0, 4.2672],
-                "Y (m)": [12.192, 12.192, 12.192],
-                "Raio (m)": [0.010881, 0.010881, 0.010881],
-                "RMG (m)": [0.0085, 0.0085, 0.0085],
-                "R_ca (Ω/km)": [0.10, 0.10, 0.10],
-            }
-        ),
-        "pararaios": pd.DataFrame(
-            columns=["ID", "X (m)", "Y (m)", "Raio (m)", "RMG (m)", "R_ca (Ω/km)"]
-        ),
-    },
-}
-
-
-# -----------------------------------------------------------------------------
-# Funções Auxiliares de Formatação LaTeX e Gráfico
-# -----------------------------------------------------------------------------
-def matriz_complexa_para_latex(mat: np.ndarray, escala: float = 1.0, decimais: int = 4) -> str:
-    """Converte uma matriz numpy complexa em string LaTeX bmatrix."""
-    M = mat * escala
-    linhas = []
-    for row in M:
-        itens = []
-        for val in row:
-            re = np.real(val)
-            im = np.imag(val)
-            if abs(im) < 1e-12:
-                itens.append(f"{re:.{decimais}f}")
-            else:
-                sinal = "+" if im >= 0 else "-"
-                itens.append(f"{re:.{decimais}f} {sinal} j{abs(im):.{decimais}f}")
-        linhas.append(" & ".join(itens))
-    corpo = r" \\ ".join(linhas)
-    return rf"\begin{{bmatrix}} {corpo} \end{{bmatrix}}"
-
-
-def matriz_real_para_latex(mat: np.ndarray, escala: float = 1.0, decimais: int = 4) -> str:
-    """Converte uma matriz numpy real em string LaTeX bmatrix."""
-    M = np.real(mat) * escala
-    linhas = [" & ".join(f"{val:.{decimais}f}" for val in row) for row in M]
-    corpo = r" \\ ".join(linhas)
-    return rf"\begin{{bmatrix}} {corpo} \end{{bmatrix}}"
-
-
-def plotar_geometria_torre(
-    df_fases: pd.DataFrame,
-    df_pr: pd.DataFrame,
-    usar_pr: bool,
-    mostrar_imagens: bool,
-) -> go.Figure:
-    """Gera o diagrama 2D interativo da seção transversal da linha e suas imagens."""
-    fig = go.Figure()
-
-    x_vals = list(df_fases["X (m)"]) + (list(df_pr["X (m)"]) if usar_pr and len(df_pr) > 0 else [])
-    x_lim = max([abs(v) for v in x_vals] + [10.0]) * 1.45
-
-    fig.add_shape(
-        type="rect",
-        x0=-x_lim,
-        y0=-max(df_fases["Y (m)"].max() * 1.15, 35) if mostrar_imagens else -3,
-        x1=x_lim,
-        y1=0,
-        fillcolor="rgba(139, 90, 43, 0.12)",
-        line_width=0,
-        layer="below",
-    )
-    fig.add_hline(
-        y=0,
-        line_width=2.5,
-        line_color="#6E472B",
-        annotation_text="Plano do Solo (y = 0 m)",
-        annotation_position="bottom right",
-    )
-
-    y_topo = max(
-        df_fases["Y (m)"].max(),
-        df_pr["Y (m)"].max() if (usar_pr and len(df_pr) > 0) else 0,
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=[0, 0],
-            y=[0, y_topo],
-            mode="lines",
-            line=dict(color="rgba(150, 150, 150, 0.35)", width=4, dash="dot"),
-            name="Eixo da Torre",
-            hoverinfo="skip",
-        )
-    )
-
-    fig.add_trace(
-        go.Scatter(
-            x=df_fases["X (m)"],
-            y=df_fases["Y (m)"],
-            mode="markers+text",
-            text=df_fases["Fase"],
-            textposition="top center",
-            textfont=dict(size=13, color="#1C83E1"),
-            marker=dict(size=14, color="#1C83E1", line=dict(width=2, color="white")),
-            name="Condutores de Fase",
-            customdata=np.stack((df_fases["Raio (m)"], df_fases["RMG (m)"]), axis=-1),
-            hovertemplate="<b>Fase %{text}</b><br>X: %{x:.2f} m<br>Y: %{y:.2f} m<br>Raio: %{customdata[0]:.4f} m<br>RMG: %{customdata[1]:.4f} m<extra></extra>",
-        )
-    )
-
-    if usar_pr and len(df_pr) > 0:
-        fig.add_trace(
-            go.Scatter(
-                x=df_pr["X (m)"],
-                y=df_pr["Y (m)"],
-                mode="markers+text",
-                text=df_pr["ID"],
-                textposition="top center",
-                textfont=dict(size=12, color="#E63946"),
-                marker=dict(
-                    size=12,
-                    symbol="triangle-up",
-                    color="#E63946",
-                    line=dict(width=1.5, color="white"),
-                ),
-                name="Cabos Para-raios",
-                hovertemplate="<b>%{text}</b><br>X: %{x:.2f} m<br>Y: %{y:.2f} m<extra></extra>",
-            )
-        )
-
-    if mostrar_imagens:
-        fig.add_trace(
-            go.Scatter(
-                x=df_fases["X (m)"],
-                y=-df_fases["Y (m)"],
-                mode="markers+text",
-                text=[f"{f}'" for f in df_fases["Fase"]],
-                textposition="bottom center",
-                marker=dict(
-                    size=12,
-                    color="rgba(28, 131, 225, 0.25)",
-                    line=dict(width=2, color="#1C83E1"),
-                ),
-                name="Imagens das Fases (-y)",
-                hovertemplate="<b>Imagem %{text}</b><br>X: %{x:.2f} m<br>Y: %{y:.2f} m<extra></extra>",
-            )
-        )
-        if usar_pr and len(df_pr) > 0:
-            fig.add_trace(
-                go.Scatter(
-                    x=df_pr["X (m)"],
-                    y=-df_pr["Y (m)"],
-                    mode="markers+text",
-                    text=[f"{p}'" for p in df_pr["ID"]],
-                    textposition="bottom center",
-                    marker=dict(
-                        size=10,
-                        symbol="triangle-down",
-                        color="rgba(230, 57, 70, 0.25)",
-                        line=dict(width=1.5, color="#E63946"),
-                    ),
-                    name="Imagens Para-raios (-y)",
-                    hovertemplate="<b>Imagem %{text}</b><br>X: %{x:.2f} m<br>Y: %{y:.2f} m<extra></extra>",
-                )
-            )
-
-    y_min = -y_topo * 1.15 if mostrar_imagens else -3.0
-    fig.update_layout(
-        height=390,
-        margin=dict(l=20, r=20, t=35, b=20),
-        xaxis=dict(
-            title="Distância Horizontal X (m)",
-            range=[-x_lim, x_lim],
-            zeroline=False,
-            gridcolor="rgba(128,128,128,0.15)",
-        ),
-        yaxis=dict(
-            title="Altura Y (m)",
-            range=[y_min, y_topo * 1.2],
-            zeroline=False,
-            gridcolor="rgba(128,128,128,0.15)",
-        ),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        plot_bgcolor="rgba(0,0,0,0)",
-    )
-    return fig
-
-
-# -----------------------------------------------------------------------------
-# Barra Lateral (Configurações do Sistema e Motor de Cálculo)
-# -----------------------------------------------------------------------------
-with st.sidebar:
-    st.title("⚡ Parâmetros de LT")
-    st.caption("Cálculo Longitudinal e Transversal")
-
-    preset_escolhido = st.selectbox("📂 Carregar Configuração Padrão", list(PRESETS.keys()))
-    cfg = PRESETS[preset_escolhido]
-
-    st.divider()
-    st.subheader("1. Dados Elétricos e Solo")
-    freq = st.number_input("Frequência (Hz)", min_value=1.0, max_value=1000.0, value=cfg["freq"], step=1.0)
-    rho = st.number_input("Resistividade do Solo ρ (Ω·m)", min_value=1.0, max_value=10000.0, value=cfg["rho"], step=10.0)
-    comprimento = st.number_input("Comprimento da Linha (km)", min_value=0.1, max_value=2000.0, value=cfg["comp"], step=5.0)
-
-    st.subheader("2. Modelagem Matemática")
-    usar_pararaios = st.checkbox("Considerar Cabos Para-raios (Kron)", value=cfg["pr"])
-    transposta = st.checkbox("Linha Idealmente Transposta", value=cfg["transp"])
-    usar_carson = st.checkbox("Correção de Retorno pelo Solo (Carson)", value=cfg["carson"])
-    mostrar_imagens = st.checkbox("Exibir Condutores-Imagem no Gráfico", value=True)
-
-    st.divider()
-    st.subheader("3. Motor de Execução")
-    usar_octave = st.toggle("Conectar ao GNU Octave (.m)", value=False)
-    pasta_octave = st.text_input("Pasta dos scripts .m", value="./octave_scripts", disabled=not usar_octave)
-
-
-# -----------------------------------------------------------------------------
-# Cabeçalho Principal
-# -----------------------------------------------------------------------------
-st.title("Análise de Parâmetros de Linhas de Transmissão")
-st.markdown(
-    "Modelagem matricial pelo **Método das Imagens**, **Equações de Carson**, **Redução de Kron**, **Transposição** e **Componentes de Sequência ($0, 1, 2$)**."
-)
-
-col_esq, col_dir = st.columns([1.05, 1.25], gap="large")
-
-# -----------------------------------------------------------------------------
-# Coluna Esquerda: Tabelas Editáveis de Geometria e Condutores
-# -----------------------------------------------------------------------------
-with col_esq:
-    st.subheader("📐 Geometria e Dados dos Cabos")
-
-    st.markdown("**Condutores de Fase**")
-    df_fases_editado = st.data_editor(
-        cfg["fases"],
-        num_rows="fixed",
-        use_container_width=True,
-        hide_index=True,
-        key=f"editor_fases_{preset_escolhido}",
-    )
-
-    if usar_pararaios:
-        st.markdown("**Cabos Para-raios**")
-        df_pr_base = (
-            cfg["pararaios"]
-            if len(cfg["pararaios"]) > 0
-            else pd.DataFrame(
-                {
-                    "ID": ["PR1"],
-                    "X (m)": [0.0],
-                    "Y (m)": [28.0],
-                    "Raio (m)": [0.0048],
-                    "RMG (m)": [0.0015],
-                    "R_ca (Ω/km)": [3.5],
-                }
-            )
-        )
-        df_pr_editado = st.data_editor(
-            df_pr_base,
-            num_rows="dynamic",
-            use_container_width=True,
-            hide_index=True,
-            key=f"editor_pr_{preset_escolhido}",
+            }),
+            num_rows="dynamic", hide_index=True, use_container_width=True
         )
     else:
-        df_pr_editado = pd.DataFrame(
-            columns=["ID", "X (m)", "Y (m)", "Raio (m)", "RMG (m)", "R_ca (Ω/km)"]
-        )
+        df_pr = pd.DataFrame(columns=["ID", "X (m)", "Y (m)", "Raio (m)", "RMG (m)", "R_ca (Ω/km)"])
 
-    btn_calcular = st.button("🚀 Calcular Parâmetros da Linha", type="primary", use_container_width=True)
+with col2:
+    st.subheader("2️⃣ Geometria da Torre e Imagens")
+    st.plotly_chart(desenhar_torre(df_fases, df_pr, usar_pr, ver_imagens), use_container_width=True)
 
-# -----------------------------------------------------------------------------
-# Coluna Direita: Diagrama Interativo da Torre
-# -----------------------------------------------------------------------------
-with col_dir:
-    st.subheader("🗼 Seção Transversal da Torre (Método das Imagens)")
-    fig_torre = plotar_geometria_torre(
-        df_fases_editado, df_pr_editado, usar_pararaios, mostrar_imagens
-    )
-    st.plotly_chart(fig_torre, use_container_width=True)
-
-# -----------------------------------------------------------------------------
-# Execução do Cálculo e Exibição dos Resultados
-# -----------------------------------------------------------------------------
+# =============================================================================
+# ETAPA 4: EXECUÇÃO DO PIPELINE E EXIBIÇÃO DIDÁTICA POR ETAPAS
+# =============================================================================
 st.divider()
 
-dados_entrada = {
-    "frequencia": freq,
-    "resistividade": rho,
-    "comprimento": comprimento,
-    "usar_pararaios": usar_pararaios,
-    "transposta": transposta,
-    "usar_carson": usar_carson,
-    "fases": df_fases_editado,
-    "pararaios": df_pr_editado,
-}
+# Junta fases e para-raios em uma única tabela para montar as matrizes primitivas
+cabos_totais = pd.concat([df_fases, df_pr], ignore_index=True) if (usar_pr and len(df_pr) > 0) else df_fases
 
-try:
-    if usar_octave:
-        res = executar_octave(dados_entrada, pasta_scripts=pasta_octave)
-    else:
-        res = executar_simulacao_fallback(dados_entrada)
-except Exception as erro:
-    st.error(f"Erro na execução do GNU Octave: {erro}")
-    st.info("Exibindo resultados da simulação interna de contingência.")
-    res = executar_simulacao_fallback(dados_entrada)
+# 1. Matrizes Primitivas (n x n)
+Z_prim, P_prim = montar_matrizes_primitivas(cabos_totais, freq, rho, usar_carson)
 
-st.caption(f"Motor ativo: **{res['origem']}** | Comprimento total: **{comprimento:.1f} km**")
+# 2. Redução de Kron (3 x 3)
+Z_kron = aplicar_reducao_kron(Z_prim, n_fases=3)
+P_kron = aplicar_reducao_kron(P_prim, n_fases=3)
+C_kron = np.linalg.inv(P_kron)  # Capacitância C = inv(P) (F/km)
 
-Z1 = res["Z_012"][1, 1]
-Z0 = res["Z_012"][0, 0]
-C1_nF = np.real(res["C_012"][1, 1]) * 1e9
-C0_nF = np.real(res["C_012"][0, 0]) * 1e9
+# 3. Transposição (se marcada)
+Z_abc = aplicar_transposicao(Z_kron) if transposta else Z_kron
+C_abc = aplicar_transposicao(C_kron) if transposta else C_kron
 
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("Impedância Seq. Positiva (Z₁)", f"{Z1.real:.4f} + j{Z1.imag:.4f} Ω/km")
-m2.metric("Impedância Seq. Zero (Z₀)", f"{Z0.real:.4f} + j{Z0.imag:.4f} Ω/km")
-m3.metric("Capacitância Seq. Positiva (C₁)", f"{C1_nF:.3f} nF/km")
-m4.metric("Capacitância Seq. Zero (C₀)", f"{C0_nF:.3f} nF/km")
+# 4. Componentes de Sequência (Fortescue)
+w = 2 * np.pi * freq
+Z_012 = transformar_fortescue(Z_abc)
+Y_abc = 1j * w * C_abc
+Y_012 = transformar_fortescue(Y_abc)
+C_012 = np.imag(Y_012) / w
 
-tab_long, tab_trans, tab_total, tab_export = st.tabs(
-    [
-        "📊 Parâmetros Longitudinais [Z]",
-        "⚡ Parâmetros Transversais [C] e [Y]",
-        "📏 Valores Totais da Linha (L km)",
-        "💾 Exportar Resultados",
-    ]
-)
+# Cartões de Resumo
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Z₁ (Seq. Positiva)", f"{Z_012[1,1].real:.4f} + j{Z_012[1,1].imag:.4f} Ω/km")
+c2.metric("Z₀ (Seq. Zero)", f"{Z_012[0,0].real:.4f} + j{Z_012[0,0].imag:.4f} Ω/km")
+c3.metric("C₁ (Seq. Positiva)", f"{np.real(C_012[1,1])*1e9:.3f} nF/km")
+c4.metric("C₀ (Seq. Zero)", f"{np.real(C_012[0,0])*1e9:.3f} nF/km")
 
-with tab_long:
-    c1, c2 = st.columns(2)
-    with c1:
-        st.markdown("#### Matriz de Impedância de Fase $[Z_{abc}]$ ($\Omega/\text{km}$)")
-        st.latex(rf"[Z_{{abc}}] = {matriz_complexa_para_latex(res['Z_abc'])}")
-    with c2:
-        st.markdown("#### Matriz de Sequência $[Z_{012}]$ ($\Omega/\text{km}$)")
-        st.latex(rf"[Z_{{012}}] = {matriz_complexa_para_latex(res['Z_012'])}")
+# Abas mostrando a evolução matemática passo a passo para a banca
+aba1, aba2, aba3 = st.tabs([
+    "Passo 1 e 2: Primitiva → Redução de Kron",
+    "Passo 3 e 4: Fase [abc] → Sequência [012]",
+    "Valores Totais da Linha (L km)"
+])
 
-with tab_trans:
-    c1, c2 = st.columns(2)
-    with c1:
-        st.markdown("#### Matriz de Capacitância de Fase $[C_{abc}]$ ($\text{nF/km}$)")
-        st.latex(rf"[C_{{abc}}] = {matriz_real_para_latex(res['C_abc'], escala=1e9)}")
+with aba1:
+    st.markdown(f"**Matriz Primitiva $[Z_{{\\text{{prim}}}}]$ ({Z_prim.shape[0]}×{Z_prim.shape[0]})** — Antes de eliminar o para-raio:")
+    st.latex(rf"[Z_{{\text{{prim}}}}] = {para_latex(Z_prim)}")
+    st.markdown("**Após Redução de Kron $[Z_{\\text{kron}}]$ (3×3):**")
+    st.latex(rf"[Z_{{\text{{kron}}}}] = {para_latex(Z_kron)}")
 
-        st.markdown("#### Matriz de Admitância Shunt $[Y_{abc}]$ ($\mu\text{S/km}$)")
-        st.latex(rf"[Y_{{abc}}] = {matriz_complexa_para_latex(res['Y_abc'], escala=1e6)}")
+with aba2:
+    col_a, col_b = st.columns(2)
+    with col_a:
+        st.markdown("#### Impedância Longitudinal ($\Omega/\text{km}$)")
+        st.latex(rf"[Z_{{abc}}] = {para_latex(Z_abc)}")
+        st.latex(rf"[Z_{{012}}] = {para_latex(Z_012)}")
+    with col_b:
+        st.markdown("#### Capacitância Transversal ($\text{nF/km}$)")
+        st.latex(rf"[C_{{abc}}] = {para_latex(C_abc, escala=1e9, complexo=False)}")
+        st.latex(rf"[C_{{012}}] = {para_latex(C_012, escala=1e9, complexo=False)}")
 
-    with c2:
-        st.markdown("#### Capacitância de Sequência $[C_{012}]$ ($\text{nF/km}$)")
-        st.latex(rf"[C_{{012}}] = {matriz_real_para_latex(res['C_012'], escala=1e9)}")
-
-        st.markdown("#### Admitância Shunt de Sequência $[Y_{012}]$ ($\mu\text{S/km}$)")
-        st.latex(rf"[Y_{{012}}] = {matriz_complexa_para_latex(res['Y_012'], escala=1e6)}")
-
-with tab_total:
-    st.markdown(f"Valores concentrados multiplicados pelo comprimento **$L = {comprimento:.1f}\text{{ km}}$**:")
-    c1, c2 = st.columns(2)
-    with c1:
-        st.markdown("#### Impedância Total $[Z_{012,\text{total}}]$ ($\Omega$)")
-        st.latex(rf"[Z_{{012,\text{{total}}}}] = {matriz_complexa_para_latex(res['Z_012'] * comprimento, decimais=3)}")
-    with c2:
-        st.markdown("#### Admitância Shunt Total $[Y_{012,\text{total}}]$ ($\text{mS}$)")
-        st.latex(rf"[Y_{{012,\text{{total}}}}] = {matriz_complexa_para_latex(res['Y_012'] * comprimento * 1e3, decimais=4)}")
-
-with tab_export:
-    df_resumo = pd.DataFrame(
-        {
-            "Parâmetro": ["R1 (Ω/km)", "X1 (Ω/km)", "R0 (Ω/km)", "X0 (Ω/km)", "C1 (nF/km)", "C0 (nF/km)"],
-            "Valor por km": [Z1.real, Z1.imag, Z0.real, Z0.imag, C1_nF, C0_nF],
-            f"Valor Total ({comprimento} km)": [
-                Z1.real * comprimento,
-                Z1.imag * comprimento,
-                Z0.real * comprimento,
-                Z0.imag * comprimento,
-                C1_nF * comprimento,
-                C0_nF * comprimento,
-            ],
-        }
-    )
-    st.dataframe(df_resumo, use_container_width=True, hide_index=True)
-    csv_bytes = df_resumo.to_csv(index=False).encode("utf-8")
-    st.download_button(
-        label="📥 Baixar Tabela de Resultados (.CSV)",
-        data=csv_bytes,
-        file_name="parametros_linha_transmissao.csv",
-        mime="text/csv",
-    )
+with aba3:
+    st.markdown(f"Resultados multiplicados pelo comprimento total **$L = {comp_km:.2f}\\text{{ km}}$**:")
+    st.latex(rf"[Z_{{abc,\text{{total}}}}] = {para_latex(Z_abc * comp_km)} \ \Omega")
+    st.latex(rf"[Z_{{012,\text{{total}}}}] = {para_latex(Z_012 * comp_km)} \ \Omega")
