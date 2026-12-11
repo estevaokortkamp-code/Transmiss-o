@@ -19,7 +19,7 @@ COND_MAX_MATRIZ = 1e12               # Limite de condicionamento numérico
 UFCIRJ_MARINHO = "#00467F"
 UFCIRJ_PETROLEO = "#007F8B"
 COR_LONG = UFCIRJ_MARINHO            # Diagonal das matrizes longitudinais [Z]
-COR_TRANSV = UFCIRJ_PETROLEO              # Diagonal das matrizes transversais [P], [C], [Y]
+COR_TRANSV = UFCIRJ_MARINHO              # Diagonal das matrizes transversais [P], [C], [Y]
 
 COR_FASES = {0: "#D62828", 1: "#E09F00", 2: UFCIRJ_MARINHO}  # A, B, C
 COR_PR = "#4A5568"
