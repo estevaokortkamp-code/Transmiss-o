@@ -15,12 +15,9 @@ MI_PARA_KM = 1.609344                # 1 milha internacional = 1,609344 km (exat
 TOL_ACOPLAMENTO = 1e-9               # Tolerância RELATIVA (fora da diagonal / maior termo da diagonal)
 COND_MAX_MATRIZ = 1e12               # Limite de condicionamento numérico
 
-# Identidade visual UFCIRJ + contraste funcional (Longitudinal vs. Transversal)
+# Identidade visual UFCIRJ (azul-marinho e azul-petróleo) + cores padrão das fases
 UFCIRJ_MARINHO = "#00467F"
 UFCIRJ_PETROLEO = "#007F8B"
-COR_LONG = UFCIRJ_MARINHO            # Diagonal das matrizes longitudinais [Z]
-COR_TRANSV = "#B45309"               # Diagonal das matrizes transversais [P], [C], [Y]
-
 COR_FASES = {0: "#D62828", 1: "#E09F00", 2: UFCIRJ_MARINHO}  # A, B, C
 COR_PR = "#4A5568"
 COR_SOLO = "#6E472B"
@@ -278,7 +275,6 @@ def para_latex(
     escala: float = 1.0,
     complexo: bool = True,
     destacar_diagonal: bool = True,
-    cor_diagonal: str = COR_LONG,
     cientifico: bool = False,
 ) -> str:
     """Formata matriz NumPy em bmatrix LaTeX adaptando fonte e casas decimais à ordem n."""
@@ -297,7 +293,7 @@ def para_latex(
         for j, val in enumerate(linha):
             txt = _formatar_numero(val, casas, complexo, compacto, cientifico)
             if destacar_diagonal and i == j:
-                txt = rf"\textcolor{{{cor_diagonal}}}{{\mathbf{{{txt}}}}}"
+                txt = rf"\textcolor{{{COR_DESTAQUE}}}{{\mathbf{{{txt}}}}}"
             cols.append(txt)
         linhas.append(" & ".join(cols))
     corpo = r"\begin{bmatrix} " + r" \\ ".join(linhas) + r" \end{bmatrix}"
@@ -492,11 +488,7 @@ def main():
                   border-left: 5px solid {UFCIRJ_PETROLEO};
                   padding-left: .65rem; margin: 1.6rem 0 .8rem 0; }}
         .subsecao {{ font-size: 1.02rem; font-weight: 600; color: {UFCIRJ_MARINHO};
-                     margin: .4rem 0 .3rem 0; }}
-        .titulo-long {{ font-size: 1.12rem; font-weight: 680; color: {COR_LONG};
-                        border-left: 4px solid {COR_LONG}; padding-left: .55rem; margin: 0 0 .4rem 0; }}
-        .titulo-transv {{ font-size: 1.12rem; font-weight: 680; color: {COR_TRANSV};
-                          border-left: 4px solid {COR_TRANSV}; padding-left: .55rem; margin: 0 0 .4rem 0; }}
+                     opacity: .92; margin: .4rem 0 .3rem 0; }}
         [data-testid="stSidebar"] h2 {{ color: {UFCIRJ_MARINHO}; }}
         .katex-display {{ overflow-x: auto; overflow-y: hidden; padding: .25rem 0;
                           text-align: left !important; }}
@@ -880,21 +872,19 @@ def main():
             else:
                 sub_prim = f"Matriz primitiva ({n_prim}×{n_prim} — antes de eliminar os {n_pr_ef} cabos para-raios)"
 
-            with st.container(border=True):
-                st.markdown(f"<div class='titulo-long'>Impedância longitudinal ({unid_z})</div>", unsafe_allow_html=True)
-                st.caption(sub_prim)
-                st.latex(rf"[Z_{{\text{{prim}}}}] = {para_latex(Z_prim_out, cor_diagonal=COR_LONG)}")
-                if n_pr_ef > 0:
-                    st.caption("Após Redução de Kron (3×3):")
-                    st.latex(rf"[Z_{{\text{{kron}}}}] = {para_latex(Z_kron_out, cor_diagonal=COR_LONG)}")
+            st.markdown(f"#### Impedância (${unid_z_tex}$)")
+            st.caption(sub_prim)
+            st.latex(rf"[Z_{{\text{{prim}}}}] = {para_latex(Z_prim_out)}")
+            if n_pr_ef > 0:
+                st.caption("Após Redução de Kron (3×3):")
+                st.latex(rf"[Z_{{\text{{kron}}}}] = {para_latex(Z_kron_out)}")
 
-            with st.container(border=True):
-                st.markdown(f"<div class='titulo-transv'>Potencial de Maxwell — Método das Imagens ({unid_p})</div>", unsafe_allow_html=True)
-                st.caption(sub_prim)
-                st.latex(rf"[P_{{\text{{prim}}}}] = {para_latex(P_prim_out, escala=escala_p, complexo=False, cor_diagonal=COR_TRANSV)}")
-                if n_pr_ef > 0:
-                    st.caption("Após Redução de Kron (3×3):")
-                    st.latex(rf"[P_{{\text{{kron}}}}] = {para_latex(P_kron_out, escala=escala_p, complexo=False, cor_diagonal=COR_TRANSV)}")
+            st.markdown(f"#### Potencial de Maxwell — Método das Imagens (${unid_p_tex}$)")
+            st.caption(sub_prim)
+            st.latex(rf"[P_{{\text{{prim}}}}] = {para_latex(P_prim_out, escala=escala_p, complexo=False)}")
+            if n_pr_ef > 0:
+                st.caption("Após Redução de Kron (3×3):")
+                st.latex(rf"[P_{{\text{{kron}}}}] = {para_latex(P_kron_out, escala=escala_p, complexo=False)}")
 
             with st.expander("Ver fórmulas (Método das Imagens, Carson e Redução de Kron)"):
                 st.latex(r"P_{ii} = \frac{1}{2\pi\varepsilon_0}\ln\!\left(\frac{2y_i}{r_i}\right), \qquad "
@@ -910,49 +900,46 @@ def main():
     # -------------------------------------------------------------------------
     aba_fase = "2. Fase [abc]" if exibir_interm else "1. Fase [abc]"
     with abas[aba_fase]:
-        with st.container(border=True):
-            st.markdown(f"<div class='titulo-long'>Impedância longitudinal ({unid_z})</div>", unsafe_allow_html=True)
-            st.latex(rf"[Z_{{abc}}] = {para_latex(Z_abc_out, cor_diagonal=COR_LONG)}")
-            if Z_trechos:
-                with st.expander("Impedância por trecho de transposição (s₁, s₂, s₃)"):
-                    st.latex(r"[Z_{abc,\text{total}}] = [Z_{123}] + [Z_{231}] + [Z_{312}]")
-                    for rot_s, idx_s, pos_s, comp_k_exib, w_k, Z_k_ohm in Z_trechos:
-                        st.markdown(f"**Trecho {rot_s} = {comp_k_exib:.2f} {unid_comp}** ({w_k * 100:.1f}% · {pos_s}):")
-                        st.latex(rf"[Z_{{{idx_s}}}] = {para_latex(Z_k_ohm, cor_diagonal=COR_LONG)} \ \Omega")
+        st.markdown(f"#### Impedância longitudinal (${unid_z_tex}$)")
+        st.latex(rf"[Z_{{abc}}] = {para_latex(Z_abc_out)}")
+        if Z_trechos:
+            with st.expander("Impedância por trecho de transposição (s₁, s₂, s₃)"):
+                st.latex(r"[Z_{abc,\text{total}}] = [Z_{123}] + [Z_{231}] + [Z_{312}]")
+                for rot_s, idx_s, pos_s, comp_k_exib, w_k, Z_k_ohm in Z_trechos:
+                    st.markdown(f"**Trecho {rot_s} = {comp_k_exib:.2f} {unid_comp}** ({w_k * 100:.1f}% · {pos_s}):")
+                    st.latex(rf"[Z_{{{idx_s}}}] = {para_latex(Z_k_ohm)} \ \Omega")
 
-        with st.container(border=True):
-            st.markdown(f"<div class='titulo-transv'>Capacitância transversal ({unid_c})</div>", unsafe_allow_html=True)
-            st.latex(rf"[C_{{abc}}] = {para_latex(C_abc_out, escala=escala_c, complexo=False, cor_diagonal=COR_TRANSV)}")
+        st.markdown(f"#### Capacitância transversal (${unid_c_tex}$)")
+        st.latex(rf"[C_{{abc}}] = {para_latex(C_abc_out, escala=escala_c, complexo=False)}")
 
-            c_ag = float(np.real(np.sum(C_abc_out[0, :]))) * escala_c
-            c_bg = float(np.real(np.sum(C_abc_out[1, :]))) * escala_c
-            c_cg = float(np.real(np.sum(C_abc_out[2, :]))) * escala_c
-            c_g0 = (c_ag + c_bg + c_cg) / 3.0
-            c_ab_m = float(-np.real(C_abc_out[0, 1])) * escala_c
-            c_bc_m = float(-np.real(C_abc_out[1, 2])) * escala_c
-            c_ac_m = float(-np.real(C_abc_out[0, 2])) * escala_c
-            c_m0 = (c_ab_m + c_bc_m + c_ac_m) / 3.0
-            u = unid_c_tex
+        c_ag = float(np.real(np.sum(C_abc_out[0, :]))) * escala_c
+        c_bg = float(np.real(np.sum(C_abc_out[1, :]))) * escala_c
+        c_cg = float(np.real(np.sum(C_abc_out[2, :]))) * escala_c
+        c_g0 = (c_ag + c_bg + c_cg) / 3.0
+        c_ab_m = float(-np.real(C_abc_out[0, 1])) * escala_c
+        c_bc_m = float(-np.real(C_abc_out[1, 2])) * escala_c
+        c_ac_m = float(-np.real(C_abc_out[0, 2])) * escala_c
+        c_m0 = (c_ab_m + c_bc_m + c_ac_m) / 3.0
+        u = unid_c_tex
 
-            if modo_transp == TRANSP_NAO:
-                linhas_cap = [
-                    "**Capacitâncias equivalentes (Anderson — sem transposição):**",
-                    rf"- **Para a terra por fase:** $c_{{ag}} = {c_ag:.4f}$, $c_{{bg}} = {c_bg:.4f}$, $c_{{cg}} = {c_cg:.4f}\ {u}$",
-                    rf"- **Mútuas entre fases:** $c_{{ab}} = c_{{bc}} = {c_ab_m:.4f}$, $c_{{ac}} = {c_ac_m:.4f}\ {u}$",
-                    rf"- **Médias equivalentes (linha transposta):** $c_{{g0}} = {c_g0:.4f}\ {u}$ · $c_{{M0}} = {c_m0:.4f}\ {u}$",
-                ]
-            else:
-                linhas_cap = [
-                    "**Capacitâncias equivalentes (Anderson):**",
-                    rf"- **Para a terra:** $c_g = {c_g0:.4f}\ {u}$",
-                    rf"- **Mútua entre fases:** $c_m = {c_m0:.4f}\ {u}$",
-                ]
-            st.markdown("\n".join(linhas_cap))
+        if modo_transp == TRANSP_NAO:
+            linhas_cap = [
+                "**Capacitâncias equivalentes (Anderson — sem transposição):**",
+                rf"- **Para a terra por fase:** $c_{{ag}} = {c_ag:.4f}$, $c_{{bg}} = {c_bg:.4f}$, $c_{{cg}} = {c_cg:.4f}\ {u}$",
+                rf"- **Mútuas entre fases:** $c_{{ab}} = c_{{bc}} = {c_ab_m:.4f}$, $c_{{ac}} = {c_ac_m:.4f}\ {u}$",
+                rf"- **Médias equivalentes (linha transposta):** $c_{{g0}} = {c_g0:.4f}\ {u}$ · $c_{{M0}} = {c_m0:.4f}\ {u}$",
+            ]
+        else:
+            linhas_cap = [
+                "**Capacitâncias equivalentes (Anderson):**",
+                rf"- **Para a terra:** $c_g = {c_g0:.4f}\ {u}$",
+                rf"- **Mútua entre fases:** $c_m = {c_m0:.4f}\ {u}$",
+            ]
+        st.markdown("\n".join(linhas_cap))
 
-            if eh_total:
-                st.markdown("---")
-                st.markdown("<div class='titulo-transv'>Admitância transversal total (S)</div>", unsafe_allow_html=True)
-                st.latex(rf"[Y_{{abc,\text{{total}}}}] = {para_latex(Y_abc_tot, complexo=True, cor_diagonal=COR_TRANSV, cientifico=True)} \ \text{{S}}")
+        if eh_total:
+            st.markdown(r"#### Admitância transversal total ($\text{S}$)")
+            st.latex(rf"[Y_{{abc,\text{{total}}}}] = {para_latex(Y_abc_tot, complexo=True, cientifico=True)} \ \text{{S}}")
 
         with st.expander("Ver fórmulas (Transposição e capacitâncias equivalentes)"):
             st.latex(r"[M_{abc}] = w_1 [M_1] + w_2 [M_2] + w_3 [M_3]")
@@ -970,18 +957,15 @@ def main():
                 "fora da diagonal nas matrizes [Z₀₁₂] e [C₀₁₂]."
             )
 
-        with st.container(border=True):
-            st.markdown(f"<div class='titulo-long'>Impedância de sequência ({unid_z})</div>", unsafe_allow_html=True)
-            st.latex(rf"[Z_{{012}}] = {para_latex(Z_012_out, cor_diagonal=COR_LONG)}")
+        st.markdown(f"#### Impedância de sequência (${unid_z_tex}$)")
+        st.latex(rf"[Z_{{012}}] = {para_latex(Z_012_out)}")
 
-        with st.container(border=True):
-            st.markdown(f"<div class='titulo-transv'>Capacitância de sequência ({unid_c})</div>", unsafe_allow_html=True)
-            st.latex(rf"[C_{{012}}] = {para_latex(C_012_out, escala=escala_c, complexo=acoplado, cor_diagonal=COR_TRANSV)}")
+        st.markdown(f"#### Capacitância de sequência (${unid_c_tex}$)")
+        st.latex(rf"[C_{{012}}] = {para_latex(C_012_out, escala=escala_c, complexo=acoplado)}")
 
-            if eh_total:
-                st.markdown("---")
-                st.markdown("<div class='titulo-transv'>Admitância de sequência total (S)</div>", unsafe_allow_html=True)
-                st.latex(rf"[Y_{{012,\text{{total}}}}] = {para_latex(Y_012_tot, complexo=True, cor_diagonal=COR_TRANSV, cientifico=True)} \ \text{{S}}")
+        if eh_total:
+            st.markdown(r"#### Admitância de sequência total ($\text{S}$)")
+            st.latex(rf"[Y_{{012,\text{{total}}}}] = {para_latex(Y_012_tot, complexo=True, cientifico=True)} \ \text{{S}}")
 
         with st.expander("Ver fórmulas (Transformação de Fortescue)"):
             st.latex(r"[M_{012}] = [T]^{-1}\,[M_{abc}]\,[T], \quad a = 1\angle 120^\circ, \quad "
